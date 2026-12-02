@@ -804,14 +804,17 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
 // Main Provider
 // ============================================
 
-const DEFAULT_CONFIG: Required<BackendAuthConfig> = {
+// signerUrl is deliberately NOT here: it comes from the runtime config, which
+// fails closed (throws) when absent. Read at module load, that made merely
+// importing @cloistr/ui throw anywhere without a config, including every
+// consuming app's unit tests. It is read when the provider renders instead.
+const DEFAULT_CONFIG: Omit<Required<BackendAuthConfig>, 'signerUrl'> = {
   apiBase: '/api',
   challengeEndpoint: '/auth/challenge',
   verifyEndpoint: '/auth/verify',
   refreshEndpoint: '/auth/refresh',
   tokenInfoEndpoint: '/auth/token-info',
   refreshBeforeExpiryMinutes: 2,
-  signerUrl: getSignerUrl(),
 };
 
 /**
@@ -847,6 +850,7 @@ export function BackendAuthProvider({ children, config }: BackendAuthProviderPro
   const mergedConfig: Required<BackendAuthConfig> = {
     ...DEFAULT_CONFIG,
     ...config,
+    signerUrl: config?.signerUrl || getSignerUrl(),
   };
 
   // Hoist resolveSigner into a stable ref so AuthProvider receives a stable
