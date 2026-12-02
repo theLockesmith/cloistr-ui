@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
+  RuntimeConfigError,
   getSignerUrl,
   getSignerHostname,
   getCookieDomain,
@@ -17,19 +18,74 @@ function setWindowWith(hostname: string, config?: unknown): void {
   };
 }
 
+// A minimal DOM so the visible error can be checked.
+function fakeDocument() {
+  const byId = new Map<string, any>();
+  const body = {
+    children: [] as any[],
+    appendChild(el: any) { this.children.push(el); if (el.id) byId.set(el.id, el); },
+  };
+  (globalThis as any).document = {
+    body,
+    documentElement: body,
+    getElementById: (id: string) => byId.get(id) ?? null,
+    createElement: () => ({
+      id: '', textContent: '', dataset: {} as Record<string, string>, attrs: {} as Record<string, string>,
+      setAttribute(k: string, v: string) { this.attrs[k] = v; },
+    }),
+  };
+  return body;
+}
+
 beforeEach(() => {
   delete (globalThis as any).window;
+  delete (globalThis as any).document;
 });
 
 afterEach(() => {
   delete (globalThis as any).window;
+  delete (globalThis as any).document;
+});
+
+describe('fails closed: never a production server by default', () => {
+  it('getSignerUrl throws when /config.js did not load', () => {
+    setWindowWith('docs.staging.cloistr.xyz');
+    expect(() => getSignerUrl()).toThrow(RuntimeConfigError);
+  });
+
+  it('getSignerUrl throws when the config has no signerUrl, even on a production host', () => {
+    setWindowWith('docs.cloistr.xyz', { relayUrl: 'wss://relay.cloistr.xyz' });
+    expect(() => getSignerUrl()).toThrow(/signerUrl/);
+  });
+
+  it('getSignerUrl throws for an empty signerUrl', () => {
+    setWindowWith('docs.staging.cloistr.xyz', { signerUrl: '' });
+    expect(() => getSignerUrl()).toThrow(RuntimeConfigError);
+  });
+
+  it('a missing key is shown on the page', () => {
+    const body = fakeDocument();
+    setWindowWith('docs.staging.cloistr.xyz', {});
+    expect(() => getSignerUrl()).toThrow();
+    expect(() => getSignerUrl()).toThrow();
+    expect(body.children).toHaveLength(1);
+    expect(body.children[0].attrs.role).toBe('alert');
+    expect(body.children[0].textContent).toContain('signerUrl');
+  });
+
+  it('getBaseDomain and getEnvironment throw on a host that is not Cloistr', () => {
+    setWindowWith('docs.example.com');
+    expect(() => getBaseDomain()).toThrow(/baseDomain/);
+    expect(() => getEnvironment()).toThrow(/environment/);
+  });
+
+  it('getBaseDomain and getEnvironment throw outside a browser', () => {
+    expect(() => getBaseDomain()).toThrow(RuntimeConfigError);
+    expect(() => getEnvironment()).toThrow(RuntimeConfigError);
+  });
 });
 
 describe('getSignerUrl', () => {
-  it('defaults to production', () => {
-    expect(getSignerUrl()).toBe('https://signer.cloistr.xyz');
-  });
-
   it('reads from runtime config', () => {
     setWindowWith('space.staging.cloistr.xyz', {
       signerUrl: 'https://signer.staging.cloistr.xyz',
@@ -96,7 +152,8 @@ describe('isCloistrHostname', () => {
 });
 
 describe('getBaseDomain', () => {
-  it('defaults to cloistr.xyz', () => {
+  it('is cloistr.xyz on a production host', () => {
+    setWindowWith('docs.cloistr.xyz');
     expect(getBaseDomain()).toBe('cloistr.xyz');
   });
 
@@ -112,10 +169,6 @@ describe('getBaseDomain', () => {
 });
 
 describe('getEnvironment', () => {
-  it('defaults to production when no window exists', () => {
-    expect(getEnvironment()).toBe('production');
-  });
-
   it('returns production on production hostnames', () => {
     setWindowWith('space.cloistr.xyz');
     expect(getEnvironment()).toBe('production');

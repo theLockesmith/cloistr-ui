@@ -80,9 +80,16 @@ const inFlight = new Map<string, Promise<string | null>>();
  * logout uses.
  */
 /** Where user identity addresses live — reads __CLOISTR_CONFIG__.baseDomain so
- *  staging apps resolve against the staging NIP-05 endpoint, not prod. */
+ *  staging apps resolve against the staging NIP-05 endpoint, not prod.
+ *  Unconfigured, it is '' and the user-identity lookup is skipped: getBaseDomain
+ *  has already put the config error on the page, and a display nicety must not
+ *  take the header down with it. */
 export function getDefaultIdentityDomain(): string {
-  return getBaseDomain();
+  try {
+    return getBaseDomain();
+  } catch {
+    return '';
+  }
 }
 
 /**

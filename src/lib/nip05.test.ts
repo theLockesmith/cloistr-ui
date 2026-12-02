@@ -40,8 +40,13 @@ describe('resolveNip05 precedence', () => {
     __clearNip05Cache();
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
+    // A production page: the identity domain comes from the page's own host.
+    (globalThis as any).window = { location: { hostname: 'tasks.cloistr.xyz', protocol: 'https:' } };
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete (globalThis as any).window;
+  });
 
   const json = (body: unknown) =>
     Promise.resolve({ ok: true, json: () => Promise.resolve(body) } as Response);
@@ -205,5 +210,18 @@ describe('resolveNip05 precedence', () => {
     expect(identityFetchUrls.some((u: string) => u.startsWith('https://cloistr.xyz/'))).toBe(false);
 
     delete (globalThis as any).window;
+  });
+
+  it('an unconfigured page never asks production for an identity address', async () => {
+    (globalThis as any).window = { location: { hostname: 'tasks.example.com', protocol: 'https:' } };
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/api/v1/users/me')) return json({ username: 'fraiyr', pubkey: PUBKEY });
+      return json({ names: { fraiyr: PUBKEY } });
+    });
+    await expect(resolveNip05(PUBKEY, undefined, 'https://signer.example.com')).resolves.not.toBe(
+      'fraiyr@cloistr.xyz',
+    );
+    const urls = fetchMock.mock.calls.map((c) => c[0] as string);
+    expect(urls.some((u) => u.includes('cloistr.xyz'))).toBe(false);
   });
 });
