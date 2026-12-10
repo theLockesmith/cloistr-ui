@@ -5,10 +5,11 @@
 - Fix: signing out no longer depends on the signer. The user menu waited for the signer's answer with no limit, so a signer that hung left the user signed in.
   - It now waits 5 seconds at most, then signs out of the app whatever the answer. The request carries on, also if the page closes.
   - If the signer did not confirm, a notice says that other apps or devices may still be signed in, with "Try again" and "Dismiss". It used to look like a plain success. `BackendAuthProvider`'s `logout()` does the same.
-  - After an unconfirmed sign-out no app in this browser restores the signer session by itself, until the signer confirms or the user signs in again. The signer's own cookie survives such a sign-out, and used to sign the user straight back in on the next page load. This uses a new `cloistr_signed_out` cookie beside the shared session cookies.
-  - `logout()` also disconnects the signer, and no longer sends the app's own token to the signer, which made it ignore its session cookie.
+  - After an unconfirmed sign-out no app in this browser restores the signer session by itself. A new `cloistr_signed_out` cookie beside the shared session cookies records it. It goes only when the signer confirms, or when a password, passkey or Lightning sign-in replaces the signer's session. An extension or bunker sign-in leaves it and asks the signer again, as does every page load.
+  - `logout()` also disconnects the signer, and no longer sends the app's own token to the signer.
   - Signing out through the user menu now clears the shared session cookies in every app.
-- New export: `endSignerSession`, for apps with their own sign-out button.
+  - Signing out and in again without a page load works in `BackendAuthProvider` apps.
+- New exports: `endSignerSession`, for apps with their own sign-out button; `isSignedOut` and `signerSessionReplaced`, for the signer's own page. Code that signs in to the signer without `LoginModal` must call `signerSessionReplaced()` when it succeeds, or the next page load signs the user out again.
 
 ## 0.52.1
 

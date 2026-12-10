@@ -1,6 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import QRCode from 'qrcode';
-import { dropPendingSignOuts, signedInAgain } from '../lib/signOut.js';
+import {
+  dropPendingSignOuts,
+  signedInWithoutSignerSession,
+  signerSessionReplaced,
+} from '../lib/signOut.js';
 import { useNostrAuth, useAuthHelpers, isValidBunkerUrl } from '../auth/index.js';
 import { isValidHumanName } from '../lib/username.js';
 import { approveAfterListening } from '../lib/approveAfterListening.js';
@@ -163,12 +167,6 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
   // Local error (form-level; distinct from authState.error which is auth-layer)
   const [localError, setLocalError] = useState<string | null>(null);
 
-  // A sign-out still waiting for the signer must not end the sign-in that
-  // starts here.
-  useEffect(() => {
-    if (isOpen) dropPendingSignOuts();
-  }, [isOpen]);
-
   // Ref to the active nostrconnect session so goBack() can abort it.
   const nostrConnectSessionRef = useRef<{ cancel(): void } | null>(null);
 
@@ -228,6 +226,7 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
   const handleNip07 = async () => {
     setLocalError(null);
     await connectNip07();
+    signedInWithoutSignerSession(signerUrl);
     if (!authState.error) onClose();
   };
 
@@ -236,6 +235,7 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
     setLocalError(null);
     if (isValidBunkerUrl(bunkerUrl)) {
       await connectNip46({ bunkerUrl });
+      signedInWithoutSignerSession(signerUrl);
       if (!authState.error) onClose();
     }
   };
@@ -260,7 +260,6 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
     // set the signer's .cloistr.xyz session, so just close — the signer's own
     // auth resolves from the session. (Never fall back to a browser extension.)
     if (mode === 'session') {
-      signedInAgain();
       onClose();
       return;
     }
@@ -364,6 +363,7 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
       setLocalError('Passkeys are not supported in this browser');
       return;
     }
+    dropPendingSignOuts();
     try {
       const api = `${signerUrl}/api/v1`;
       const beginRes = await fetch(`${api}/users/passkey/login/begin`, {
@@ -415,10 +415,10 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
         throw new Error((b as { error?: string }).error ?? 'Passkey login failed');
       }
 
+      signerSessionReplaced();
       // Cookie is set. In session mode the caller resolves auth itself; in
       // connect mode reuse the SSO path to finish the nostrconnect handshake.
       if (mode === 'session') {
-        signedInAgain();
         onClose();
         return;
       }
@@ -464,8 +464,8 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
             return;
           }
           stopLightningPoll();
+          signerSessionReplaced();
           if (mode === 'session') {
-            signedInAgain();
             onClose();
             return;
           }
@@ -486,6 +486,7 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
   //    - success  → cookie is set; run SSO tail (or onClose in session mode)
   //    - expired  → stop, show inline error
   const handleLightningStart = async () => {
+    dropPendingSignOuts();
     setLocalError(null);
     try {
       const api = `${signerUrl}/api/v1`;
@@ -567,8 +568,8 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
         throw new Error(b.error ?? 'Confirmation failed');
       }
       if (confirm) {
+        signerSessionReplaced();
         if (mode === 'session') {
-          signedInAgain();
           onClose();
           return;
         }
@@ -634,6 +635,7 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
     try {
       const api = `${signerUrl}/api/v1`;
 
+      dropPendingSignOuts();
       const loginRes = await fetch(`${api}/users/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -656,13 +658,13 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
       };
       const token = loginBody.token;
       if (!token) throw new Error('Login response missing token');
+      signerSessionReplaced();
       // Only worth a screen when the user asked for more than this session:
       // tell them what they actually got (the signer may grant less).
       const grant =
         stayOptions && stayChoice !== 'session' ? describeGrant(loginBody.stay_signed_in, stayChoice) : null;
 
       if (mode === 'session') {
-        signedInAgain();
         await onSession?.({
           token,
           expiresAt: loginBody.expires_at ?? '',
@@ -757,6 +759,7 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
       }
 
       setSuStatus('Signing you in…');
+      dropPendingSignOuts();
       const login = await fetch(`${api}/users/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -764,12 +767,12 @@ export function LoginModal({ isOpen, onClose, signerUrl: signerUrlProp, mode = '
         body: JSON.stringify({ username: su.username, password: su.password }),
       });
       if (!login.ok) throw new Error('Account created, but auto sign-in failed — try signing in.');
+      signerSessionReplaced();
       const loginBody = (await login.json()) as { token?: string; expires_at?: string; user?: unknown };
       const token = loginBody.token;
       if (!token) throw new Error('Login response missing token');
 
       if (mode === 'session') {
-        signedInAgain();
         await onSession?.({
           token,
           expiresAt: loginBody.expires_at ?? '',

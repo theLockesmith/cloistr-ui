@@ -5,8 +5,11 @@
  * hangs or fails, the cookie survives and every Cloistr app would silently sign
  * the user back in on the next page load. So before asking, a "signed out"
  * cookie is set beside the shared session cookies. While it is there no app
- * restores a session by itself. It goes when the signer confirms, or when the
- * user signs in again.
+ * restores a session by itself, and every page load asks the signer again.
+ *
+ * It goes in two cases only: the signer confirms the old session is gone, or a
+ * sign-in has replaced that session (password, passkey, Lightning). Signing in
+ * with an extension or a bunker does neither.
  */
 import { clearSharedSession, clearSignedOut, isSignedOut, markSignedOut } from './session.js';
 
@@ -21,9 +24,17 @@ const pending = new Set<AbortController>();
 let endedByCaller = false;
 let signOuts = 0;
 let signIns = 0;
+let retrying: Promise<boolean> | null = null;
+const signOutListeners = new Set<() => void>();
 
 /** How often the user has signed out on this page. */
 export const signOutCount = (): number => signOuts;
+
+/** Call `fn` the moment the user signs out. Returns the unsubscribe function. */
+export function onSignOut(fn: () => void): () => void {
+  signOutListeners.add(fn);
+  return () => { signOutListeners.delete(fn); };
+}
 
 /** Storage can be blocked, and cookie names need a config. Neither may stop a sign-out. */
 function quietly<T>(fn: () => T): T | undefined {
@@ -84,6 +95,35 @@ export function resumeSignOutNotice(): void {
   else hideNotice();
 }
 
+/** True while the signer has not confirmed a sign-out in this browser. */
+export const signOutUnconfirmed = (): boolean => quietly(isSignedOut) ?? false;
+
+/**
+ * Send the sign-out. Touches nothing of whoever is signed in now. No app token
+ * is sent: the signer knows the session by its own cookie, and would look at an
+ * Authorization header first.
+ */
+async function askSigner(signerUrl: string, controller: AbortController): Promise<boolean> {
+  pending.add(controller);
+  try {
+    const res = await fetch(`${signerUrl}/api/v1/users/session/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      // Let it finish if the page closes.
+      keepalive: true,
+      signal: controller.signal,
+    });
+    if (!res.ok || controller.signal.aborted) return false;
+    quietly(clearSignedOut);
+    hideNotice();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    pending.delete(controller);
+  }
+}
+
 /**
  * Ask the signer to end this browser's session. Resolves within
  * SIGN_OUT_LIMIT_MS and never rejects: true if the signer confirmed. Otherwise
@@ -95,55 +135,67 @@ export async function endSignerSession(signerUrl: string): Promise<boolean> {
   const signInsBefore = signIns;
   quietly(markSignedOut);
   quietly(clearSharedSession);
-
-  const controller = new AbortController();
-  pending.add(controller);
-  const ask = async (): Promise<boolean> => {
-    try {
-      const res = await fetch(`${signerUrl}/api/v1/users/session/logout`, {
-        method: 'POST',
-        credentials: 'include',
-        // Let it finish if the page closes. Not cancelled at the limit either.
-        keepalive: true,
-        signal: controller.signal,
-      });
-      if (!res.ok || controller.signal.aborted) return false;
-      quietly(clearSignedOut);
-      hideNotice();
-      return true;
-    } catch {
-      return false;
-    } finally {
-      pending.delete(controller);
-    }
-  };
+  for (const fn of signOutListeners) quietly(fn);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<false>((resolve) => {
     timer = setTimeout(() => resolve(false), SIGN_OUT_LIMIT_MS);
   });
-  const confirmed = await Promise.race([ask(), limit]);
+  // Not cancelled at the limit: a slow signer may still do it.
+  const confirmed = await Promise.race([askSigner(signerUrl, new AbortController()), limit]);
   clearTimeout(timer);
-  // If the user has signed in again meanwhile, there is nothing to say.
+  // After a newer sign-in the notice no longer applies.
   if (!confirmed && signIns === signInsBefore) showNotice(signerUrl);
   return confirmed;
 }
 
 /**
- * The user is about to sign in. Drop any sign-out still waiting for the signer:
- * a late answer would remove the NEW session's cookie.
+ * Ask again about a sign-out the signer never confirmed. Silent, and leaves the
+ * current user alone. True if nothing is left unconfirmed. Given up at the
+ * limit, so it cannot answer long after, over a newer sign-in in another tab.
+ */
+export function retrySignOut(signerUrl: string): Promise<boolean> {
+  if (!signOutUnconfirmed()) return Promise.resolve(true);
+  if (retrying) return retrying;
+  quietly(markSignedOut); // some browsers drop script-set cookies after a week
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SIGN_OUT_LIMIT_MS);
+  // A signer that ignores the abort must not hold the caller either.
+  const aborted = new Promise<false>((resolve) => {
+    controller.signal.addEventListener('abort', () => resolve(false));
+  });
+  retrying = Promise.race([askSigner(signerUrl, controller), aborted]).finally(() => {
+    clearTimeout(timer);
+    retrying = null;
+  });
+  return retrying;
+}
+
+/**
+ * Credentials are about to be sent to the signer. Drop any sign-out still
+ * waiting: a late answer would remove the NEW session's cookie.
  */
 export function dropPendingSignOuts(): void {
   for (const controller of pending) controller.abort();
   pending.clear();
 }
 
-/** The user signed in again, by their own action. */
-export function signedInAgain(): void {
+/** The signer accepted credentials: its old session in this browser is replaced. */
+export function signerSessionReplaced(): void {
   signIns += 1;
   dropPendingSignOuts();
   quietly(clearSignedOut);
   hideNotice();
+}
+
+/**
+ * A sign-in that does not use the signer's session: an extension or a bunker. An
+ * unconfirmed sign-out stays unconfirmed, so ask the signer again.
+ */
+export function signedInWithoutSignerSession(signerUrl: string): void {
+  signIns += 1;
+  hideNotice();
+  void retrySignOut(signerUrl);
 }
 
 /**

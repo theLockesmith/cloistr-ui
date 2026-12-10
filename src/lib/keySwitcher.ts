@@ -36,7 +36,7 @@ import {
   isCloistrDomain,
   isSignedOut,
 } from './session.js';
-import { resumeSignOutNotice, signedInAgain, signOutCount } from './signOut.js';
+import { onSignOut, resumeSignOutNotice, retrySignOut, signOutCount } from './signOut.js';
 
 /**
  * The signer refuses a nostrconnect session with this code when the user's key
@@ -112,14 +112,17 @@ export function useKeySwitcherBootstrap(
     useNostrAuth();
   const disconnectRef = useRef(disconnect);
   disconnectRef.current = disconnect;
-  const bootstrapBusyRef = useRef(false);
 
-  // After an unconfirmed sign-out no restore runs (see bootstrapKeys), so a
-  // connection that is not a restore is the user signing in.
-  useEffect(resumeSignOutNotice, []);
+  // A sign-out the signer never confirmed: ask again on every page load.
   useEffect(() => {
-    if (authState.isConnected && !bootstrapBusyRef.current) signedInAgain();
-  }, [authState.isConnected]);
+    resumeSignOutNotice();
+    void retrySignOut(signerUrl);
+  }, [signerUrl]);
+
+  // A restore still connecting when the user signs out is cancelled, so it
+  // cannot land later, over a newer sign-in.
+  const restoringRef = useRef<NostrConnectSession | null>(null);
+  useEffect(() => onSignOut(() => restoringRef.current?.cancel()), []);
 
   const [isResolving, setIsResolving] = useState(initiallyResolving);
 
@@ -179,6 +182,7 @@ export function useKeySwitcherBootstrap(
 
         const onUri = async (uri: string, ncSession: NostrConnectSession) => {
           ncSessionRef = ncSession;
+          if (!detached) restoringRef.current = ncSession;
           try {
             // WAIT UNTIL WE ARE LISTENING BEFORE ASKING THE SIGNER TO APPROVE.
             //
@@ -251,6 +255,7 @@ export function useKeySwitcherBootstrap(
             ncSession.approved
               .then(async (signer) => {
                 await connectDone;
+                if (restoringRef.current === ncSession) restoringRef.current = null;
                 resolve(signer);
               })
               .catch(reject);
@@ -385,14 +390,13 @@ export function useKeySwitcherBootstrap(
       allIdentities.find((i) => i.pubkey === primaryPubkey) ||
       allIdentities[0];
 
-    if (!activeIdentity) return false;
+    if (!activeIdentity || signOutCount() !== signOutsBefore) return false;
 
     const activeSignerKey = signerKeys.find(
       (k) => (k.pubkey ?? k.id) === activeIdentity.pubkey,
     );
     const keyId = activeSignerKey?.id ?? activeIdentity.pubkey.slice(0, 16);
 
-    bootstrapBusyRef.current = true;
     try {
       const signer = await mintSignerForKey(keyId, activeIdentity.pubkey);
       if (signOutCount() !== signOutsBefore || isSignedOut()) {
@@ -402,12 +406,11 @@ export function useKeySwitcherBootstrap(
       registerKey(activeIdentity, signer, { activate: true });
       return true;
     } catch (err) {
+      if (signOutCount() !== signOutsBefore) return false;
       if (isKeyLockedError(err)) throw err;
       const e = new Error('CONNECTION_FAILED: mint signer failed');
       (e as any).code = 'CONNECTION_FAILED';
       throw e;
-    } finally {
-      bootstrapBusyRef.current = false;
     }
   }, [signerUrl, setKeys, registerKey, mintSignerForKey]);
 
