@@ -199,3 +199,53 @@ describe('footer with no base domain known', () => {
     expect(footerLinks()).toEqual({ Source: SOURCE });
   });
 });
+
+describe('config overrides that are not http(s) URLs are ignored, as if unset', () => {
+  // config.services is operator-supplied text rendered into href. React 18
+  // renders javascript: as a live link (19 blocks it but still renders data:).
+  const BAD = {
+    'javascript:': 'javascript:alert(1)',
+    'javascript: mixed case': 'JaVaScRiPt:alert(1)',
+    'javascript: leading space': ' javascript:alert(1)',
+    'data:': 'data:text/html,<script>alert(1)</script>',
+  };
+
+  for (const [name, bad] of Object.entries(BAD)) {
+    describe(name, () => {
+      beforeEach(() =>
+        site('https://tasks.example.org/', {
+          signerUrl: 'https://keys.example.org',
+          baseDomain: 'example.org',
+          services: { home: bad, files: bad, privacy: bad, terms: bad, signer: 'https://keys.example.org' },
+        }),
+      );
+
+      it('logo falls back to the site home', () => {
+        expect(headerLinks().logo).toBe('https://example.org');
+      });
+
+      it('tile falls back to the default host; a valid https override still wins', () => {
+        const { tiles } = headerLinks();
+        expect(tiles.Files).toBe('https://stash.example.org');
+        expect(tiles.Home).toBe('https://example.org');
+        expect(tiles.Signer).toBe('https://keys.example.org');
+      });
+
+      it('footer: no Privacy/Terms link on a self-hosted site', () => {
+        expect(footerLinks()).toEqual({ Source: SOURCE });
+      });
+    });
+  }
+
+  it('on staging, a bad privacy override falls back to staging /privacy', () => {
+    site('https://tasks.staging.cloistr.xyz/', {
+      signerUrl: 'https://signer.staging.cloistr.xyz',
+      services: { privacy: 'javascript:alert(1)', terms: 'https://legal.example.org/terms' },
+    });
+    expect(footerLinks()).toEqual({
+      Privacy: 'https://staging.cloistr.xyz/privacy',
+      Terms: 'https://legal.example.org/terms',
+      Source: SOURCE,
+    });
+  });
+});
