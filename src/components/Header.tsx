@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { useNostrAuth } from '../auth/index.js';
-import { ServiceMenu, defaultServices } from './ServiceMenu.js';
+import { ServiceMenu } from './ServiceMenu.js';
 import { NotificationBell } from './NotificationBell.js';
 import { UserMenu } from './UserMenu.js';
 import { LoginModal } from './LoginModal.js';
 import { getSignerUrl } from '../lib/runtimeConfig.js';
+import { resolveServiceUrl } from '../lib/services.js';
 
 /** Cloistr wordmark logo, inlined as a data URI so consumers need no asset pipeline. */
 const CLOISTR_WORDMARK =
@@ -34,7 +35,11 @@ export interface HeaderAuth {
 export interface HeaderProps {
   /** Logo URL or element */
   logo?: React.ReactNode;
-  /** Link for the logo */
+  /**
+   * Link for the logo. Defaults to this site's Home: https://cloistr.xyz in
+   * production, the staging or self-hosted home elsewhere, or the config's
+   * `services.home` override.
+   */
   logoHref?: string;
   /**
    * Which service is currently active (highlighted) in the menu. This is the
@@ -72,7 +77,7 @@ let childrenWarned = false;
  */
 export function Header({
   logo,
-  logoHref = 'https://cloistr.xyz',
+  logoHref: logoHrefProp,
   activeServiceId,
   profileUrl,
   settingsUrl,
@@ -89,6 +94,7 @@ export function Header({
     );
   }
   const signerUrl = signerUrlProp || getSignerUrl();
+  const logoHref = logoHrefProp || resolveServiceUrl('home');
   const { authState } = useNostrAuth();
   const [showLoginModal, setShowLoginModal] = useState(false);
   const externalAuth = auth !== undefined;
@@ -122,7 +128,10 @@ export function Header({
 
         <div className="cloistr-header-right">
           <NotificationBell />
-          <ServiceMenu services={defaultServices} activeServiceId={activeServiceId} />
+          {/* No services prop: ServiceMenu builds the shared catalog for this
+              page's base domain. Passing defaultServices here sent every
+              staging and self-hosted tile to production. */}
+          <ServiceMenu activeServiceId={activeServiceId} />
           {children}
           {isAuthed ? (
             <UserMenu

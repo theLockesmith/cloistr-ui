@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.52.0
+
+- Fix: shared header and footer links follow the site they are on. On staging and self-hosted sites, the logo, every app-switcher tile, and the footer's Privacy and Terms went to production. Production URLs are unchanged.
+  - Header no longer hands ServiceMenu the production catalog. ServiceMenu builds the one shared catalog for the page's base domain (`getBaseDomain()`: config, else the page's own cloistr.xyz or staging.cloistr.xyz hostname). The config's `services` overrides still win.
+  - `buildServiceUrl` / `createServicesForDomain` take each service's host from its production URL, not its id. They now give `me.`, `stash.`, `mail.` and the bare domain for Identity, Files, Email and Home, where they used to give hosts that do not exist (`identity.`, `files.`, `email.`, `home.`).
+  - Header's `logoHref` defaults to this site's Home (`services.home` override, else the base domain).
+  - Footer's Privacy and Terms: `services.privacy` / `services.terms` from config win. cloistr.xyz and staging.cloistr.xyz link to their own `/privacy` and `/terms`. A self-hosted site gets no Privacy or Terms link unless it configures one, because Cloistr's policy does not govern another operator's site and a guessed page may not exist. With no base domain known, the footer leaves them out rather than throw; the missing key is still reported on the page.
+  - `ServiceMenu`'s `services` prop is now optional. New exports: `resolveServices`, `resolveServiceUrl`, `serviceHostLabel`.
+
 ## 0.50.9
 
 - New text-safe status colours: `--cloistr-success-text`, `--cloistr-warning-text`, `--cloistr-error-text`, same shape as `--cloistr-primary-text`. Each reaches 4.5:1 (WCAG AA) on `--cloistr-bg` and `--cloistr-bg-elevated` in dark and both light theme blocks, pinned by a contrast test. The base status tokens stay as fills; as text they fail light-mode AA (`#10b981` on `#f5f5f5` is 2.33:1). Apps should switch status-coloured text to the `-text` tokens.

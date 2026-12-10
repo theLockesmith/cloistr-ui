@@ -3,6 +3,9 @@ export {
   getServiceById,
   buildServiceUrl,
   createServicesForDomain,
+  resolveServices,
+  resolveServiceUrl,
+  serviceHostLabel,
 } from './services.js';
 
 export { useKeySwitcherBootstrap } from './keySwitcher.js';
