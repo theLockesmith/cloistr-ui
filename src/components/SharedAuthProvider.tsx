@@ -310,7 +310,8 @@ function SessionSyncInner({
 
   // Sliding "until I sign out" sessions renew on use; keep an open tab using
   // it (see lib/useSessionKeepAlive.ts).
-  useSessionKeepAlive(signerUrl, isAuthenticated && isCloistrDomain());
+  // Not after an unconfirmed sign-out: that session is meant to end.
+  useSessionKeepAlive(signerUrl, isAuthenticated && isCloistrDomain() && !isSignedOut());
 
   // All multi-identity / cookie / cross-tab logic lives here.
   const {
