@@ -11,8 +11,11 @@ export { defaultServices };
 export type { Service };
 
 export interface ServiceMenuProps {
-  /** List of services to display */
-  services: Service[];
+  /**
+   * List of services to display. Leave it out (as Header does) to get the
+   * shared catalog on this page's base domain, with config overrides applied.
+   */
+  services?: Service[];
   /** Currently active service ID */
   activeServiceId?: string;
   /** Base domain for services (e.g., 'cloistr.xyz') */
@@ -129,7 +132,8 @@ export function ServiceMenu({
 }: ServiceMenuProps) {
   const baseDomain = baseDomainProp || getBaseDomain();
   const overrides = getServiceUrlOverrides();
-  const baseServices = servicesProp || (baseDomain === 'cloistr.xyz' ? defaultServices : createServicesForDomain(baseDomain));
+  // On cloistr.xyz createServicesForDomain returns the catalog URLs unchanged.
+  const baseServices = servicesProp || createServicesForDomain(baseDomain);
   const services = baseServices.map(s => overrides[s.id] ? { ...s, url: overrides[s.id] } : s);
   const [isOpen, setIsOpen] = useState(false);
   const [panelPos, setPanelPos] = useState<{ top: number; right: number } | null>(null);

@@ -133,8 +133,33 @@ export function getEnvironment(): string {
   return ownHost()?.environment ?? missing('environment');
 }
 
+/** True for a string that parses as an absolute http: or https: URL. */
+function isHttpUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  try {
+    const { protocol } = new URL(value.trim());
+    return protocol === 'https:' || protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Per-service URL overrides from config.services, keyed by service id (plus
+ * "privacy" and "terms" for the footer).
+ *
+ * Only absolute http(s) URLs are kept. These values go straight into href, so
+ * a javascript: or data: value (any case, leading whitespace) would be a live
+ * script link (React 18 renders javascript: hrefs; 19 still renders data:).
+ * A rejected value is dropped, exactly as if it were unset, so the caller's
+ * default applies.
+ */
 export function getServiceUrlOverrides(): Record<string, string> {
   const cfg = getRuntimeConfig();
-  if (cfg.services && typeof cfg.services === 'object') return cfg.services;
-  return {};
+  const out: Record<string, string> = {};
+  if (!cfg.services || typeof cfg.services !== 'object') return out;
+  for (const [id, url] of Object.entries(cfg.services)) {
+    if (isHttpUrl(url)) out[id] = url.trim();
+  }
+  return out;
 }
