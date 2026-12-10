@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.52.2
+
+- Fix: signing out no longer depends on the signer. The user menu waited for the signer's answer with no limit, so a signer that hung left the user signed in.
+  - It now waits 5 seconds at most, then signs out of the app whatever the answer. The request carries on, also if the page closes.
+  - If the signer did not confirm, a notice says that other apps or devices may still be signed in, with "Try again" and "Dismiss". It used to look like a plain success. `BackendAuthProvider`'s `logout()` does the same.
+  - After an unconfirmed sign-out no app in this browser restores the signer session by itself, until the signer confirms or the user signs in again. The signer's own cookie survives such a sign-out, and used to sign the user straight back in on the next page load. This uses a new `cloistr_signed_out` cookie beside the shared session cookies.
+  - `logout()` also disconnects the signer, and no longer sends the app's own token to the signer, which made it ignore its session cookie.
+  - Signing out through the user menu now clears the shared session cookies in every app.
+- New export: `endSignerSession`, for apps with their own sign-out button.
+
 ## 0.52.1
 
 - Fix: a backend outage no longer signs people out. `BackendAuthProvider` cleared the token and the shared Cloistr session on any failed refresh, so a short outage of one app signed people out of every app. The page-load token check and `apiCall` did the same.

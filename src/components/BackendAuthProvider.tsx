@@ -54,9 +54,11 @@ import {
   isCloistrDomain,
   renewSession,
   hasSharedSession,
+  isSignedOut,
 } from '../lib/session.js';
 import type { SharedSession } from '../lib/session.js';
 import { useKeySwitcherBootstrap } from '../lib/keySwitcher.js';
+import { endSignerSession, signerAlreadyAsked } from '../lib/signOut.js';
 import { isExpired, msUntil, refusesSession, retryDelay } from '../lib/tokenRefresh.js';
 import { SharedSessionContext, decideRestoreView } from './SharedAuthProvider.js';
 import { useSignerSessionHint } from '../lib/useSignerSessionHint.js';
@@ -194,7 +196,7 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
   const [restoreSettled, setRestoreSettled] = useState(false);
   const signerHint = useSignerSessionHint(
     config.signerUrl,
-    isCloistrDomain() && !hasSharedSession(),
+    isCloistrDomain() && !hasSharedSession() && !isSignedOut(),
   );
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -212,7 +214,7 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
 
   // Cross-subdomain SSO: the @cloistr/auth context exposes the live signer
   // once the key-list bootstrap (via bootstrapKeys below) mints it.
-  const { signer: ssoSigner, connectNip07: connectNip07Ctx, authState } = useNostrAuth();
+  const { signer: ssoSigner, connectNip07: connectNip07Ctx, authState, disconnect } = useNostrAuth();
   const ssoBackendExchangeAttempted = useRef(false);
   const ssoExchangeBusy = useRef(false);
   const [ssoExchangeRound, setSsoExchangeRound] = useState(0);
@@ -622,27 +624,15 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
    * worse than one whose remote half is best-effort.
    */
   const logout = useCallback(() => {
-    const signerUrl = config.signerUrl;
-    if (signerUrl) {
-      const headers: Record<string, string> = {};
-      // Send the bearer token when we have one: the endpoint clears the cookie
-      // unconditionally, but only performs server-side session deletion when it
-      // can identify the caller.
-      const current = token ?? localStorage.getItem('access_token');
-      if (current) headers.Authorization = `Bearer ${current}`;
-
-      void fetch(`${signerUrl}/api/v1/users/session/logout`, {
-        method: 'POST',
-        credentials: 'include',
-        headers,
-      }).catch(() => {
-        // Best-effort by design; local sign-out below already happened.
-      });
-    }
-
     blockSignIn();
+    // Reports to the user if the signer does not confirm. Skipped when the user
+    // menu has just done it. The signer knows the session by its own cookie; an
+    // Authorization header with this app's token would only hide that.
+    if (config.signerUrl && !signerAlreadyAsked()) void endSignerSession(config.signerUrl);
     clearAuth();
-  }, [blockSignIn, clearAuth, config.signerUrl, token]);
+    // A live signer connection would let a key switch sign the user back in.
+    void disconnect();
+  }, [blockSignIn, clearAuth, config.signerUrl, disconnect]);
 
   const isAuthenticated = useCallback(() => {
     return !!token && !!user && !isExpired(tokenExpiry);

@@ -34,7 +34,9 @@ import {
   getActivePubkeyCookie,
   setActivePubkeyCookie,
   isCloistrDomain,
+  isSignedOut,
 } from './session.js';
+import { resumeSignOutNotice, signedInAgain, signOutCount } from './signOut.js';
 
 /**
  * The signer refuses a nostrconnect session with this code when the user's key
@@ -106,8 +108,18 @@ export function useKeySwitcherBootstrap(
   const requestReauthRef = useRef(options.requestReauth);
   requestReauthRef.current = options.requestReauth;
 
-  const { connectViaNostrConnect, setKeys, registerKey, setActiveKey, authState } =
+  const { connectViaNostrConnect, setKeys, registerKey, setActiveKey, authState, disconnect } =
     useNostrAuth();
+  const disconnectRef = useRef(disconnect);
+  disconnectRef.current = disconnect;
+  const bootstrapBusyRef = useRef(false);
+
+  // After an unconfirmed sign-out no restore runs (see bootstrapKeys), so a
+  // connection that is not a restore is the user signing in.
+  useEffect(resumeSignOutNotice, []);
+  useEffect(() => {
+    if (authState.isConnected && !bootstrapBusyRef.current) signedInAgain();
+  }, [authState.isConnected]);
 
   const [isResolving, setIsResolving] = useState(initiallyResolving);
 
@@ -343,6 +355,11 @@ export function useKeySwitcherBootstrap(
     // instead (see attemptAutoConnect / initAuth in those providers).
     if (!isCloistrDomain()) return false;
 
+    // The user signed out and the signer never confirmed: its session may still
+    // be alive, and restoring it would sign them straight back in.
+    if (isSignedOut()) return false;
+    const signOutsBefore = signOutCount();
+
     // Session first: a signed-out page must never request /api/v1/keys (401).
     const listed = await fetchSignerKeysIfSignedIn(signerUrl);
     if (listed === null) return false;
@@ -375,8 +392,13 @@ export function useKeySwitcherBootstrap(
     );
     const keyId = activeSignerKey?.id ?? activeIdentity.pubkey.slice(0, 16);
 
+    bootstrapBusyRef.current = true;
     try {
       const signer = await mintSignerForKey(keyId, activeIdentity.pubkey);
+      if (signOutCount() !== signOutsBefore || isSignedOut()) {
+        void disconnectRef.current();
+        return false;
+      }
       registerKey(activeIdentity, signer, { activate: true });
       return true;
     } catch (err) {
@@ -384,6 +406,8 @@ export function useKeySwitcherBootstrap(
       const e = new Error('CONNECTION_FAILED: mint signer failed');
       (e as any).code = 'CONNECTION_FAILED';
       throw e;
+    } finally {
+      bootstrapBusyRef.current = false;
     }
   }, [signerUrl, setKeys, registerKey, mintSignerForKey]);
 

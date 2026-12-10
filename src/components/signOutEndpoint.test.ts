@@ -104,6 +104,9 @@ vi.mock('../lib/session.js', () => ({
   isCloistrDomain: () => false,
   renewSession: vi.fn(),
   hasSharedSession: () => false,
+  isSignedOut: () => false,
+  markSignedOut: () => {},
+  clearSignedOut: () => {},
 }));
 
 vi.mock('../lib/keySwitcher.js', () => ({

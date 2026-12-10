@@ -28,6 +28,7 @@ import {
   saveSharedSession,
   clearSharedSession,
   hasSharedSession,
+  isSignedOut,
   isCloistrDomain,
   type SharedSession,
 } from '../lib/session.js';
@@ -441,7 +442,7 @@ function SessionSyncInner({
   const [restoreSettled, setRestoreSettled] = useState(false);
   const signerHint = useSignerSessionHint(
     signerUrl,
-    autoConnect !== false && isCloistrDomain() && !hasSharedSession(),
+    autoConnect !== false && isCloistrDomain() && !hasSharedSession() && !isSignedOut(),
   );
 
   const retrySignerConnect = useCallback(async (): Promise<boolean> => {

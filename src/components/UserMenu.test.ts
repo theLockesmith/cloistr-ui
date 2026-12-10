@@ -133,40 +133,17 @@ describe('identity address precedence', () => {
 });
 
 describe('sign-out calls the per-session endpoint, not the account-wide one', () => {
-  it('UserMenu calls /api/v1/users/session/logout', () => {
-    expect(src()).toContain('/api/v1/users/session/logout');
+  // The one place that calls it. signOutEndpoint.test.ts checks it at runtime.
+  const read = (p: string) => readFileSync(resolve(__dirname, p), 'utf8');
+
+  it('lib/signOut.ts calls /api/v1/users/session/logout', () => {
+    expect(read('../lib/signOut.ts')).toContain('/api/v1/users/session/logout');
   });
 
-  it('UserMenu does NOT call the account-wide /api/v1/users/logout', () => {
-    const s = src();
-    const sessionEndpoint = '/api/v1/users/session/logout';
-    const stripped = s.split(sessionEndpoint).join('');
-    expect(
-      stripped,
-      'after removing the per-session path, the account-wide /api/v1/users/logout must not remain',
-    ).not.toContain('/api/v1/users/logout');
-  });
-
-  it('BackendAuthProvider calls /api/v1/users/session/logout', () => {
-    const bap = readFileSync(
-      resolve(__dirname, './BackendAuthProvider.tsx'),
-      'utf8',
-    );
-    expect(bap).toContain('/api/v1/users/session/logout');
-  });
-
-  it('BackendAuthProvider does NOT call the account-wide /api/v1/users/logout', () => {
-    const bap = readFileSync(
-      resolve(__dirname, './BackendAuthProvider.tsx'),
-      'utf8',
-    );
-    const sessionEndpoint = '/api/v1/users/session/logout';
-    const stripped = bap.split(sessionEndpoint).join('');
-    expect(
-      stripped,
-      'after removing the per-session path, the account-wide /api/v1/users/logout must not remain',
-    ).not.toContain('/api/v1/users/logout');
-  });
+  it.each(['../lib/signOut.ts', './UserMenu.tsx', './BackendAuthProvider.tsx'])(
+    '%s does NOT call the account-wide /api/v1/users/logout',
+    (p) => expect(read(p)).not.toContain('/api/v1/users/logout'),
+  );
 });
 
 describe('kind:0 nip05 outranks anything derived', () => {

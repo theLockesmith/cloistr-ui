@@ -37,6 +37,8 @@ vi.mock('../auth/index.js', () => ({
 }));
 
 vi.mock('./session.js', () => ({
+  isSignedOut: () => false,
+  clearSignedOut: () => {},
   isCloistrDomain: () => true,
   getActivePubkeyCookie: () => null,
   setActivePubkeyCookie: vi.fn(),
