@@ -252,6 +252,12 @@ export function clearSharedSession(): void {
  * The user signed out in this browser and the signer has not confirmed it, so
  * its own session may still be alive. While this is set, no app may restore a
  * session by itself. See lib/signOut.ts, which owns setting and clearing it.
+ *
+ * IF THIS BEHAVIOUR IS EVER ROLLED BACK AND RELEASED AGAIN, RENAME THE COOKIE in
+ * getCookieKeys. Browsers keep it for up to 400 days, and older versions never
+ * clear it. A page on the new version would then sign out signer sessions that
+ * began while the old version was live. A script-set cookie on the parent
+ * domain cannot be cleared from the server, so a new name is the only reset.
  */
 export function markSignedOut(): void {
   if (!isBrowser()) return;
