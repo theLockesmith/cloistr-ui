@@ -57,10 +57,22 @@ import {
 } from '../lib/session.js';
 import type { SharedSession } from '../lib/session.js';
 import { useKeySwitcherBootstrap } from '../lib/keySwitcher.js';
+import { isExpired, msUntil, refusesSession, retryDelay } from '../lib/tokenRefresh.js';
 import { SharedSessionContext, decideRestoreView } from './SharedAuthProvider.js';
 import { useSignerSessionHint } from '../lib/useSignerSessionHint.js';
 import { planPageLoadRestore } from './authRestorePolicy.js';
 import { AuthPendingView, AuthRestoreGate } from './AuthRestoreGate.js';
+
+/**
+ * What came of trying to renew the token:
+ *  - renewed: there is a usable token in storage
+ *  - unavailable: the server could not say; session kept, a retry is scheduled
+ *  - ended: there is no session any more
+ */
+type RenewOutcome = 'renewed' | 'unavailable' | 'ended';
+
+/** setTimeout fires at once for anything longer than this. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 // ============================================
 // Types
@@ -186,12 +198,26 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
   );
   const [authError, setAuthError] = useState<string | null>(null);
 
+  // The ONE timer: the next scheduled refresh, or the next retry.
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(false);
+  const failuresRef = useRef(0);
+  // The token and user this page last held. They outlive the state on expiry,
+  // so a session that recovers does not have to look the user up again.
+  const tokenRef = useRef<string | null>(null);
+  const userRef = useRef<BackendUser | null>(null);
+  const renewInFlightRef = useRef<{ token: string; outcome: Promise<RenewOutcome> } | null>(null);
+  // Bumped when the user signs out, so a sign-in still in flight is dropped.
+  const signOutCountRef = useRef(0);
 
   // Cross-subdomain SSO: the @cloistr/auth context exposes the live signer
   // once the key-list bootstrap (via bootstrapKeys below) mints it.
-  const { signer: ssoSigner, connectNip07: connectNip07Ctx } = useNostrAuth();
+  const { signer: ssoSigner, connectNip07: connectNip07Ctx, authState } = useNostrAuth();
   const ssoBackendExchangeAttempted = useRef(false);
+  const ssoExchangeBusy = useRef(false);
+  const [ssoExchangeRound, setSsoExchangeRound] = useState(0);
+  const signerMethodRef = useRef(authState?.method);
+  signerMethodRef.current = authState?.method;
 
   // Key-switcher bootstrap: populates authState.keys, mints the active signer,
   // syncs the active-key cookie, and handles cross-tab propagation — identical
@@ -219,11 +245,17 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
     }
   }, []);
 
-  const clearAuth = useCallback(() => {
-    if (refreshTimerRef.current) {
-      clearTimeout(refreshTimerRef.current);
-      refreshTimerRef.current = null;
-    }
+  const stopTimer = useCallback(() => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = null;
+  }, []);
+
+  /** Forget this app's token. The shared Cloistr session is left alone. */
+  const dropToken = useCallback(() => {
+    stopTimer();
+    failuresRef.current = 0;
+    tokenRef.current = null;
+    userRef.current = null;
     localStorage.removeItem('access_token');
     localStorage.removeItem('token_expiry');
     localStorage.removeItem('user_pubkey');
@@ -231,113 +263,225 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
     setToken(null);
     setTokenExpiry(null);
     setAuthError(null);
+  }, [stopTimer]);
+
+  /**
+   * Sign out, including the session shared with every other Cloistr app. Only
+   * for the user's own sign-out or the server refusing the session: never for
+   * a failure that says nothing about it.
+   */
+  const clearAuth = useCallback(() => {
+    dropToken();
     clearSharedSession();
+  }, [dropToken]);
+
+  /** The user signed out: nothing already in flight may sign them back in. */
+  const blockSignIn = useCallback(() => {
+    signOutCountRef.current += 1;
+    ssoBackendExchangeAttempted.current = true;
   }, []);
 
   // ==========================================
   // Token Management
   // ==========================================
 
+  // The timer calls whatever the latest render defined (see below).
+  const resumeRef = useRef<() => void>(() => {});
+
+  const setTimer = useCallback((delay: number) => {
+    stopTimer();
+    if (!mountedRef.current) return;
+    refreshTimerRef.current = setTimeout(() => {
+      refreshTimerRef.current = null;
+      resumeRef.current();
+    }, Math.min(delay, MAX_TIMEOUT_MS));
+  }, [stopTimer]);
+
+  /** Stop presenting an expired token as a sign-in. What is stored stays. */
+  const expireToken = useCallback(() => {
+    // An extension prompts the moment it is used, so it is never asked to sign
+    // in again without the user.
+    if (signerMethodRef.current === 'nip07') ssoBackendExchangeAttempted.current = true;
+    setUser(null);
+    setToken(null);
+    setTokenExpiry(null);
+  }, []);
+
+  /** The server could not say. Keep everything and try again later. */
+  const retryLater = useCallback(() => {
+    failuresRef.current += 1;
+    let delay = retryDelay(failuresRef.current);
+    const expiry = localStorage.getItem('token_expiry');
+    if (isExpired(expiry)) expireToken();
+    // Wake at the expiry, so the token stops counting as valid on time.
+    else if (expiry) delay = Math.min(delay, msUntil(expiry) || delay);
+    setTimer(delay);
+  }, [expireToken, setTimer]);
+
   const scheduleTokenRefresh = useCallback((expiryTime: string) => {
-    if (refreshTimerRef.current) {
-      clearTimeout(refreshTimerRef.current);
+    const left = msUntil(expiryTime);
+    if (Number.isNaN(left)) return stopTimer();
+    if (left <= 0) return retryLater();
+    const early = left - config.refreshBeforeExpiryMinutes * 60 * 1000;
+    setTimer(Math.max(early > 0 ? Math.min(early, left / 2) : left / 2, 1000));
+  }, [config.refreshBeforeExpiryMinutes, retryLater, setTimer, stopTimer]);
+
+  /** Show `newToken` (already in storage) as the signed-in session. */
+  const showSession = useCallback((newToken: string, expiry: string, newUser: BackendUser) => {
+    failuresRef.current = 0;
+    tokenRef.current = newToken;
+    userRef.current = newUser;
+    setUser(newUser);
+    setToken(newToken);
+    setTokenExpiry(expiry);
+    scheduleTokenRefresh(expiry);
+  }, [scheduleTokenRefresh]);
+
+  /** The token is gone from storage: signed out here, or in another tab. */
+  const tokenGone = useCallback(() => {
+    if (tokenRef.current) blockSignIn();
+    dropToken();
+  }, [blockSignIn, dropToken]);
+
+  const validateRef = useRef<() => Promise<boolean>>(async () => false);
+
+  /**
+   * An answer came back for a token that is no longer the stored one, so it
+   * says nothing about the current session. Follow what is stored instead.
+   */
+  const followStorage = useCallback(async (): Promise<RenewOutcome> => {
+    const current = localStorage.getItem('access_token');
+    if (!current) {
+      tokenGone();
+      return 'ended';
     }
+    if (current === tokenRef.current || (await validateRef.current())) return 'renewed';
+    return localStorage.getItem('access_token') ? 'unavailable' : 'ended';
+  }, [tokenGone]);
 
-    const now = new Date();
-    const expiry = new Date(expiryTime);
-    const timeUntilExpiry = expiry.getTime() - now.getTime();
-
-    // Refresh before expiry
-    const refreshIn = Math.min(
-      timeUntilExpiry - config.refreshBeforeExpiryMinutes * 60 * 1000,
-      timeUntilExpiry / 2
-    );
-
-    if (refreshIn > 0) {
-      refreshTimerRef.current = setTimeout(() => {
-        refreshToken();
-      }, refreshIn);
+  const refreshToken = useCallback((): Promise<RenewOutcome> => {
+    const currentToken = localStorage.getItem('access_token');
+    if (!currentToken) {
+      tokenGone();
+      return Promise.resolve('ended');
     }
-  }, [config.refreshBeforeExpiryMinutes]);
+    // Callers share one request: backends rotate the token, so a second one
+    // would be refused and end the session.
+    if (renewInFlightRef.current?.token === currentToken) return renewInFlightRef.current.outcome;
 
-  const refreshToken = useCallback(async () => {
-    try {
-      const currentToken = localStorage.getItem('access_token');
-      if (!currentToken) {
-        clearAuth();
-        return;
+    const renew = async (): Promise<RenewOutcome> => {
+      let refused = false;
+      let data: { access_token: string; expires_at: string } | null = null;
+      try {
+        const response = await fetch(`${config.apiBase}${config.refreshEndpoint}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${currentToken}`,
+          },
+        });
+        refused = refusesSession(response.status);
+        if (response.ok) {
+          const body = await response.json();
+          if (body?.access_token && body.expires_at) data = body;
+        }
+      } catch {
+        // Offline, dropped connection, or a body that is not JSON.
       }
 
-      const response = await fetch(`${config.apiBase}${config.refreshEndpoint}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${currentToken}`,
-        },
-      });
+      if (localStorage.getItem('access_token') !== currentToken) return followStorage();
 
-      if (!response.ok) {
-        clearAuth();
-        return;
+      if (refused) {
+        if (!isExpired(localStorage.getItem('token_expiry'))) {
+          clearAuth();
+          return 'ended';
+        }
+        // Backends refuse an expired token whatever the state of the session,
+        // so after a long outage this is expected. Drop the token, keep the
+        // shared session, and sign in again through the signer if it is there.
+        dropToken();
+        if (signerMethodRef.current !== 'nip07' && !ssoExchangeBusy.current) {
+          ssoBackendExchangeAttempted.current = false;
+          setSsoExchangeRound((n) => n + 1);
+        }
+        return 'ended';
       }
 
-      const data = await response.json();
+      if (!data) {
+        retryLater();
+        return 'unavailable';
+      }
 
       localStorage.setItem('access_token', data.access_token);
       localStorage.setItem('token_expiry', data.expires_at);
-
-      setToken(data.access_token);
-      setTokenExpiry(data.expires_at);
-      scheduleTokenRefresh(data.expires_at);
-
       // Auto-renew SSO cookies on token refresh
       renewSession();
-    } catch {
-      clearAuth();
-    }
-  }, [config.apiBase, config.refreshEndpoint, clearAuth, scheduleTokenRefresh]);
+
+      if (userRef.current) showSession(data.access_token, data.expires_at, userRef.current);
+      else await validateRef.current();
+      return 'renewed';
+    };
+
+    const outcome = renew().finally(() => {
+      if (renewInFlightRef.current?.outcome === outcome) renewInFlightRef.current = null;
+    });
+    renewInFlightRef.current = { token: currentToken, outcome };
+    return outcome;
+  }, [config.apiBase, config.refreshEndpoint, clearAuth, dropToken, followStorage, retryLater, tokenGone, showSession]);
 
   const validateToken = useCallback(async (): Promise<boolean> => {
     const storedToken = localStorage.getItem('access_token');
     const storedExpiry = localStorage.getItem('token_expiry');
 
+    // Nothing to validate is not a sign-out: the shared session may be about
+    // to sign this app in.
     if (!storedToken || !storedExpiry) {
-      clearAuth();
+      dropToken();
       return false;
     }
 
-    // Check if token is expired
-    const now = new Date();
-    const expiry = new Date(storedExpiry);
-    if (now >= expiry) {
-      clearAuth();
+    if (isExpired(storedExpiry)) {
+      expireToken();
+      void refreshToken();
       return false;
     }
 
+    let refused = false;
+    let storedUser: BackendUser | null = null;
     try {
       const response = await fetch(`${config.apiBase}${config.tokenInfoEndpoint}`, {
         headers: {
           Authorization: `Bearer ${storedToken}`,
         },
       });
-
-      if (!response.ok) {
-        clearAuth();
-        return false;
-      }
-
-      const data = await response.json();
-
-      setUser(data.user);
-      setToken(storedToken);
-      setTokenExpiry(storedExpiry);
-      scheduleTokenRefresh(storedExpiry);
-      return true;
+      refused = refusesSession(response.status);
+      if (response.ok) storedUser = (await response.json())?.user ?? null;
     } catch {
+      // As in refreshToken: no answer is not a refusal.
+    }
+
+    if (localStorage.getItem('access_token') !== storedToken) {
+      return (await followStorage()) === 'renewed';
+    }
+    if (refused) {
       clearAuth();
       return false;
     }
-  }, [config.apiBase, config.tokenInfoEndpoint, clearAuth, scheduleTokenRefresh]);
+    if (!storedUser) {
+      retryLater();
+      return false;
+    }
+    showSession(storedToken, storedExpiry, storedUser);
+    return true;
+  }, [config.apiBase, config.tokenInfoEndpoint, clearAuth, dropToken, expireToken, followStorage, refreshToken, retryLater, showSession]);
+
+  validateRef.current = validateToken;
+  resumeRef.current = () => {
+    const expired = isExpired(localStorage.getItem('token_expiry'));
+    if (expired) expireToken();
+    // No user yet: the page loaded during an outage and is still validating.
+    void (userRef.current || expired ? refreshToken() : validateToken());
+  };
 
   // ==========================================
   // Authentication
@@ -345,6 +489,7 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
 
   const performBackendAuth = useCallback(
     async (signer: SignerInterface) => {
+      const signOuts = signOutCountRef.current;
       const pubkey = await signer.getPublicKey();
 
       // Get challenge from backend
@@ -390,15 +535,16 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
 
       const authResult = await verifyResponse.json();
 
+      if (signOutCountRef.current !== signOuts) {
+        throw new Error('Signed out before sign-in finished');
+      }
+
       // Store auth data
       localStorage.setItem('access_token', authResult.access_token);
       localStorage.setItem('token_expiry', authResult.expires_at);
       localStorage.setItem('user_pubkey', authResult.user.pubkey);
 
-      setUser(authResult.user);
-      setToken(authResult.access_token);
-      setTokenExpiry(authResult.expires_at);
-      scheduleTokenRefresh(authResult.expires_at);
+      showSession(authResult.access_token, authResult.expires_at, authResult.user);
 
       // Save to shared session for SSO
       saveSharedSession({
@@ -406,7 +552,7 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
         pubkey: authResult.user.pubkey,
       });
     },
-    [config.apiBase, config.challengeEndpoint, config.verifyEndpoint, scheduleTokenRefresh]
+    [config.apiBase, config.challengeEndpoint, config.verifyEndpoint, showSession]
   );
 
   const loginWithExtension = useCallback(async () => {
@@ -494,21 +640,22 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
       });
     }
 
+    blockSignIn();
     clearAuth();
-  }, [clearAuth, config.signerUrl, token]);
+  }, [blockSignIn, clearAuth, config.signerUrl, token]);
 
   const isAuthenticated = useCallback(() => {
-    return !!token && !!user;
-  }, [token, user]);
+    return !!token && !!user && !isExpired(tokenExpiry);
+  }, [token, tokenExpiry, user]);
 
   // ==========================================
   // API Call Helper
   // ==========================================
 
   const getAuthHeaders = useCallback((): Record<string, string> => {
-    if (!token) return {};
+    if (!token || isExpired(tokenExpiry)) return {};
     return { Authorization: `Bearer ${token}` };
-  }, [token]);
+  }, [token, tokenExpiry]);
 
   const apiCall = useCallback(
     async <T = unknown>(url: string, options: RequestInit = {}): Promise<T> => {
@@ -524,31 +671,39 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
       });
 
       // Handle 401/403 - try refresh and retry
-      if (response.status === 401 || response.status === 403) {
+      if (refusesSession(response.status)) {
         const errorData = await response.json().catch(() => ({}));
+        const storedToken = localStorage.getItem('access_token');
+        const refusedToken = headers.Authorization?.replace(/^Bearer /, '');
 
-        if ((errorData as { action?: string }).action === 'login_required') {
-          clearAuth();
+        if (
+          (errorData as { action?: string }).action === 'login_required' &&
+          (!storedToken || storedToken === refusedToken)
+        ) {
+          if (storedToken) clearAuth();
           throw new Error('Session expired. Please log in again.');
         }
 
-        // Try refresh
-        await refreshToken();
+        // Renew, unless that already happened while this call was in flight.
+        const alreadyRenewed = !!refusedToken && !!storedToken && storedToken !== refusedToken;
+        const outcome = alreadyRenewed ? 'renewed' : await refreshToken();
+        if (outcome === 'ended') {
+          throw new Error('Session expired. Please log in again.');
+        }
+        if (outcome === 'unavailable') {
+          throw new Error('Your session could not be renewed right now. Please try again.');
+        }
 
-        // Retry with new token
-        const newHeaders: Record<string, string> = {
-          'Content-Type': 'application/json',
-          ...(options.headers as Record<string, string>),
-          ...getAuthHeaders(),
-        };
-
+        // Retry with the new token. Read from storage: this closure still has
+        // the old one.
+        const newToken = localStorage.getItem('access_token');
         response = await fetch(`${config.apiBase}${url}`, {
           ...options,
-          headers: newHeaders,
+          headers: { ...headers, Authorization: `Bearer ${newToken}` },
         });
 
-        if (!response.ok) {
-          clearAuth();
+        if (refusesSession(response.status)) {
+          if (newToken && localStorage.getItem('access_token') === newToken) clearAuth();
           throw new Error('Session expired. Please log in again.');
         }
       }
@@ -570,6 +725,16 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
   // ==========================================
   // Initialization
   // ==========================================
+
+  // Before initAuth, so its timers are allowed. After unmount none may start,
+  // even from an answer that is still on its way.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopTimer();
+    };
+  }, [stopTimer]);
 
   useEffect(() => {
     const initAuth = async () => {
@@ -678,15 +843,19 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
   useEffect(() => {
     if (ssoSigner && !token && !ssoBackendExchangeAttempted.current) {
       ssoBackendExchangeAttempted.current = true;
+      ssoExchangeBusy.current = true;
+      const signOuts = signOutCountRef.current;
       performBackendAuth(ssoSigner).catch(() => {
-        // Allow a retry on a later signer change (e.g. manual re-attempt).
-        ssoBackendExchangeAttempted.current = false;
+        // Allow a retry on a later signer change (e.g. manual re-attempt), but
+        // not after the user signed out.
+        if (signOutCountRef.current === signOuts) ssoBackendExchangeAttempted.current = false;
       }).finally(() => {
+        ssoExchangeBusy.current = false;
         setRestoreSettled(true);
         setIsResolving(false);
       });
     }
-  }, [ssoSigner, token, performBackendAuth, setIsResolving]);
+  }, [ssoSigner, token, ssoExchangeRound, performBackendAuth, setIsResolving]);
 
   // Settle immediately when the backend already has a valid JWT. Covers the
   // path where bootstrapKeys(true) succeeds but the ssoSigner exchange is
@@ -694,15 +863,6 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
   useEffect(() => {
     if (token) setRestoreSettled(true);
   }, [token]);
-
-  // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      if (refreshTimerRef.current) {
-        clearTimeout(refreshTimerRef.current);
-      }
-    };
-  }, []);
 
   // ==========================================
   // SharedSessionContext value (mirrors SharedAuthProvider)
