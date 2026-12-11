@@ -34,7 +34,9 @@ import {
   getActivePubkeyCookie,
   setActivePubkeyCookie,
   isCloistrDomain,
+  isSignedOut,
 } from './session.js';
+import { onSignOut, resumeSignOutNotice, retrySignOut, signOutCount } from './signOut.js';
 
 /**
  * The signer refuses a nostrconnect session with this code when the user's key
@@ -106,8 +108,21 @@ export function useKeySwitcherBootstrap(
   const requestReauthRef = useRef(options.requestReauth);
   requestReauthRef.current = options.requestReauth;
 
-  const { connectViaNostrConnect, setKeys, registerKey, setActiveKey, authState } =
+  const { connectViaNostrConnect, setKeys, registerKey, setActiveKey, authState, disconnect } =
     useNostrAuth();
+  const disconnectRef = useRef(disconnect);
+  disconnectRef.current = disconnect;
+
+  // A sign-out the signer never confirmed: ask again on every page load.
+  useEffect(() => {
+    resumeSignOutNotice();
+    void retrySignOut(signerUrl);
+  }, [signerUrl]);
+
+  // A restore still connecting when the user signs out is cancelled, so it
+  // cannot land later, over a newer sign-in.
+  const restoringRef = useRef<NostrConnectSession | null>(null);
+  useEffect(() => onSignOut(() => restoringRef.current?.cancel()), []);
 
   const [isResolving, setIsResolving] = useState(initiallyResolving);
 
@@ -167,6 +182,7 @@ export function useKeySwitcherBootstrap(
 
         const onUri = async (uri: string, ncSession: NostrConnectSession) => {
           ncSessionRef = ncSession;
+          if (!detached) restoringRef.current = ncSession;
           try {
             // WAIT UNTIL WE ARE LISTENING BEFORE ASKING THE SIGNER TO APPROVE.
             //
@@ -239,6 +255,7 @@ export function useKeySwitcherBootstrap(
             ncSession.approved
               .then(async (signer) => {
                 await connectDone;
+                if (restoringRef.current === ncSession) restoringRef.current = null;
                 resolve(signer);
               })
               .catch(reject);
@@ -343,6 +360,11 @@ export function useKeySwitcherBootstrap(
     // instead (see attemptAutoConnect / initAuth in those providers).
     if (!isCloistrDomain()) return false;
 
+    // The user signed out and the signer never confirmed: its session may still
+    // be alive, and restoring it would sign them straight back in.
+    if (isSignedOut()) return false;
+    const signOutsBefore = signOutCount();
+
     // Session first: a signed-out page must never request /api/v1/keys (401).
     const listed = await fetchSignerKeysIfSignedIn(signerUrl);
     if (listed === null) return false;
@@ -368,7 +390,7 @@ export function useKeySwitcherBootstrap(
       allIdentities.find((i) => i.pubkey === primaryPubkey) ||
       allIdentities[0];
 
-    if (!activeIdentity) return false;
+    if (!activeIdentity || signOutCount() !== signOutsBefore) return false;
 
     const activeSignerKey = signerKeys.find(
       (k) => (k.pubkey ?? k.id) === activeIdentity.pubkey,
@@ -377,9 +399,14 @@ export function useKeySwitcherBootstrap(
 
     try {
       const signer = await mintSignerForKey(keyId, activeIdentity.pubkey);
+      if (signOutCount() !== signOutsBefore || isSignedOut()) {
+        void disconnectRef.current();
+        return false;
+      }
       registerKey(activeIdentity, signer, { activate: true });
       return true;
     } catch (err) {
+      if (signOutCount() !== signOutsBefore) return false;
       if (isKeyLockedError(err)) throw err;
       const e = new Error('CONNECTION_FAILED: mint signer failed');
       (e as any).code = 'CONNECTION_FAILED';

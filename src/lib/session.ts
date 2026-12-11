@@ -51,6 +51,7 @@ function getCookieKeys() {
     BUNKER: `${prefix}_auth_bunker`,
     TTL: `${prefix}_session_ttl`,
     ACTIVE_PUBKEY: `${prefix}_auth_active_pubkey`,
+    SIGNED_OUT: `${prefix}_signed_out`,
   };
 }
 
@@ -245,6 +246,31 @@ export function clearSharedSession(): void {
   deleteCookie(getCookieKeys().BUNKER);
   deleteCookie(getCookieKeys().TTL);
   deleteCookie(getCookieKeys().ACTIVE_PUBKEY);
+}
+
+/**
+ * The user signed out in this browser and the signer has not confirmed it, so
+ * its own session may still be alive. While this is set, no app may restore a
+ * session by itself. See lib/signOut.ts, which owns setting and clearing it.
+ *
+ * IF THIS BEHAVIOUR IS EVER ROLLED BACK AND RELEASED AGAIN, RENAME THE COOKIE in
+ * getCookieKeys. Browsers keep it for up to 400 days, and older versions never
+ * clear it. A page on the new version would then sign out signer sessions that
+ * began while the old version was live. A script-set cookie on the parent
+ * domain cannot be cleared from the server, so a new name is the only reset.
+ */
+export function markSignedOut(): void {
+  if (!isBrowser()) return;
+  // As long as a browser allows: it must outlive the signer's session.
+  document.cookie = buildCookieWithMaxAge(getCookieKeys().SIGNED_OUT, '1', SESSION_TTL_OPTIONS.never);
+}
+
+export function isSignedOut(): boolean {
+  return getCookie(getCookieKeys().SIGNED_OUT) !== null;
+}
+
+export function clearSignedOut(): void {
+  deleteCookie(getCookieKeys().SIGNED_OUT);
 }
 
 /**

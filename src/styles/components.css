@@ -897,6 +897,31 @@
    Toast Notifications
    ============================================ */
 
+.cloistr-signout-notice {
+  position: fixed;
+  left: 50%;
+  bottom: var(--cloistr-space-md);
+  transform: translateX(-50%);
+  z-index: var(--cloistr-z-toast, 9999);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cloistr-space-sm);
+  box-sizing: border-box;
+  width: min(560px, calc(100vw - 2 * var(--cloistr-space-md)));
+  padding: var(--cloistr-space-md);
+  background: var(--cloistr-bg-elevated);
+  color: var(--cloistr-text);
+  border: 1px solid var(--cloistr-warning);
+  border-radius: var(--cloistr-radius-md);
+  box-shadow: var(--cloistr-shadow-lg);
+}
+
+.cloistr-signout-notice p {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
 .cloistr-toast-container {
   position: fixed;
   z-index: var(--cloistr-z-toast, 9999);

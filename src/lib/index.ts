@@ -25,8 +25,10 @@ export {
   SESSION_TTL_LABELS,
   getActivePubkeyCookie,
   setActivePubkeyCookie,
+  isSignedOut,
 } from './session.js';
 export type { SharedSession, SessionTTL } from './session.js';
+export { endSignerSession, signerSessionReplaced } from './signOut.js';
 // Note: AuthMethod type is exported from './auth' (via collab-common)
 
 // Canonical username validation (mirrors Go cloistr-common/username; DB CHECK is authoritative).
