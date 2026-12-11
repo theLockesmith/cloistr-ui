@@ -54,9 +54,11 @@ import {
   isCloistrDomain,
   renewSession,
   hasSharedSession,
+  isSignedOut,
 } from '../lib/session.js';
 import type { SharedSession } from '../lib/session.js';
 import { useKeySwitcherBootstrap } from '../lib/keySwitcher.js';
+import { endSignerSession, signedInWithoutSignerSession, signerAlreadyAsked } from '../lib/signOut.js';
 import { isExpired, msUntil, refusesSession, retryDelay } from '../lib/tokenRefresh.js';
 import { SharedSessionContext, decideRestoreView } from './SharedAuthProvider.js';
 import { useSignerSessionHint } from '../lib/useSignerSessionHint.js';
@@ -194,7 +196,7 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
   const [restoreSettled, setRestoreSettled] = useState(false);
   const signerHint = useSignerSessionHint(
     config.signerUrl,
-    isCloistrDomain() && !hasSharedSession(),
+    isCloistrDomain() && !hasSharedSession() && !isSignedOut(),
   );
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -212,9 +214,16 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
 
   // Cross-subdomain SSO: the @cloistr/auth context exposes the live signer
   // once the key-list bootstrap (via bootstrapKeys below) mints it.
-  const { signer: ssoSigner, connectNip07: connectNip07Ctx, authState } = useNostrAuth();
-  const ssoBackendExchangeAttempted = useRef(false);
-  const ssoExchangeBusy = useRef(false);
+  const { signer: ssoSigner, connectNip07: connectNip07Ctx, authState, disconnect } = useNostrAuth();
+  const disconnectRef = useRef(disconnect);
+  disconnectRef.current = disconnect;
+  const ssoSignerRef = useRef(ssoSigner);
+  ssoSignerRef.current = ssoSigner;
+  // The signer already used for, or barred from, a sign-in to this backend.
+  // Per signer, not once per page: signing in again brings a new one.
+  const exchangedSignerRef = useRef<SignerInterface | null>(null);
+  // While an exchange runs: the signOutCountRef value it started under.
+  const exchangeBusyRef = useRef<number | null>(null);
   const [ssoExchangeRound, setSsoExchangeRound] = useState(0);
   const signerMethodRef = useRef(authState?.method);
   signerMethodRef.current = authState?.method;
@@ -278,7 +287,9 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
   /** The user signed out: nothing already in flight may sign them back in. */
   const blockSignIn = useCallback(() => {
     signOutCountRef.current += 1;
-    ssoBackendExchangeAttempted.current = true;
+    exchangedSignerRef.current = ssoSignerRef.current;
+    // A live signer connection would let a key switch sign the user back in.
+    void disconnectRef.current();
   }, []);
 
   // ==========================================
@@ -301,7 +312,7 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
   const expireToken = useCallback(() => {
     // An extension prompts the moment it is used, so it is never asked to sign
     // in again without the user.
-    if (signerMethodRef.current === 'nip07') ssoBackendExchangeAttempted.current = true;
+    if (signerMethodRef.current === 'nip07') exchangedSignerRef.current = ssoSignerRef.current;
     setUser(null);
     setToken(null);
     setTokenExpiry(null);
@@ -400,8 +411,8 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
         // so after a long outage this is expected. Drop the token, keep the
         // shared session, and sign in again through the signer if it is there.
         dropToken();
-        if (signerMethodRef.current !== 'nip07' && !ssoExchangeBusy.current) {
-          ssoBackendExchangeAttempted.current = false;
+        if (signerMethodRef.current !== 'nip07' && exchangeBusyRef.current === null) {
+          exchangedSignerRef.current = null;
           setSsoExchangeRound((n) => n + 1);
         }
         return 'ended';
@@ -566,6 +577,7 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
       await connectNip07Ctx();
       const signer = await connectNip07();
       await performBackendAuth(signer);
+      signedInWithoutSignerSession(config.signerUrl);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Login failed';
       setAuthError(message);
@@ -573,7 +585,7 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
     } finally {
       setLoading(false);
     }
-  }, [connectNip07Ctx, performBackendAuth]);
+  }, [config.signerUrl, connectNip07Ctx, performBackendAuth]);
 
   const loginWithBunker = useCallback(
     async (bunkerUrl: string) => {
@@ -583,6 +595,7 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
       try {
         const signer = await connectNip46({ bunkerUrl });
         await performBackendAuth(signer);
+        signedInWithoutSignerSession(config.signerUrl);
 
         // Save bunker URL to shared session
         saveSharedSession({
@@ -598,7 +611,7 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
         setLoading(false);
       }
     },
-    [performBackendAuth, user?.pubkey]
+    [config.signerUrl, performBackendAuth, user?.pubkey]
   );
 
   /**
@@ -622,27 +635,12 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
    * worse than one whose remote half is best-effort.
    */
   const logout = useCallback(() => {
-    const signerUrl = config.signerUrl;
-    if (signerUrl) {
-      const headers: Record<string, string> = {};
-      // Send the bearer token when we have one: the endpoint clears the cookie
-      // unconditionally, but only performs server-side session deletion when it
-      // can identify the caller.
-      const current = token ?? localStorage.getItem('access_token');
-      if (current) headers.Authorization = `Bearer ${current}`;
-
-      void fetch(`${signerUrl}/api/v1/users/session/logout`, {
-        method: 'POST',
-        credentials: 'include',
-        headers,
-      }).catch(() => {
-        // Best-effort by design; local sign-out below already happened.
-      });
-    }
-
     blockSignIn();
+    // Reports to the user if the signer does not confirm. Skipped when the user
+    // menu has just done it.
+    if (config.signerUrl && !signerAlreadyAsked()) void endSignerSession(config.signerUrl);
     clearAuth();
-  }, [blockSignIn, clearAuth, config.signerUrl, token]);
+  }, [blockSignIn, clearAuth, config.signerUrl]);
 
   const isAuthenticated = useCallback(() => {
     return !!token && !!user && !isExpired(tokenExpiry);
@@ -841,20 +839,23 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
   // Once bootstrap (or any other path) yields a live signer, exchange it for
   // the backend JWT.
   useEffect(() => {
-    if (ssoSigner && !token && !ssoBackendExchangeAttempted.current) {
-      ssoBackendExchangeAttempted.current = true;
-      ssoExchangeBusy.current = true;
-      const signOuts = signOutCountRef.current;
-      performBackendAuth(ssoSigner).catch(() => {
-        // Allow a retry on a later signer change (e.g. manual re-attempt), but
-        // not after the user signed out.
-        if (signOutCountRef.current === signOuts) ssoBackendExchangeAttempted.current = false;
-      }).finally(() => {
-        ssoExchangeBusy.current = false;
-        setRestoreSettled(true);
-        setIsResolving(false);
-      });
-    }
+    if (!ssoSigner || token || ssoSigner === exchangedSignerRef.current) return;
+    const signOuts = signOutCountRef.current;
+    // One at a time. One from before a sign-out does not count: it is dropped.
+    if (exchangeBusyRef.current === signOuts) return;
+    exchangedSignerRef.current = ssoSigner;
+    exchangeBusyRef.current = signOuts;
+    performBackendAuth(ssoSigner).catch(() => {
+      // Allow a retry on a later change (e.g. manual re-attempt), but not with
+      // a signer the user has signed out of.
+      if (signOutCountRef.current === signOuts) exchangedSignerRef.current = null;
+    }).finally(() => {
+      if (exchangeBusyRef.current === signOuts) exchangeBusyRef.current = null;
+      // The signer changed while this ran: look again.
+      if (ssoSignerRef.current !== ssoSigner) setSsoExchangeRound((n) => n + 1);
+      setRestoreSettled(true);
+      setIsResolving(false);
+    });
   }, [ssoSigner, token, ssoExchangeRound, performBackendAuth, setIsResolving]);
 
   // Settle immediately when the backend already has a valid JWT. Covers the

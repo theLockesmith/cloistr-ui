@@ -28,6 +28,7 @@ import {
   saveSharedSession,
   clearSharedSession,
   hasSharedSession,
+  isSignedOut,
   isCloistrDomain,
   type SharedSession,
 } from '../lib/session.js';
@@ -309,7 +310,8 @@ function SessionSyncInner({
 
   // Sliding "until I sign out" sessions renew on use; keep an open tab using
   // it (see lib/useSessionKeepAlive.ts).
-  useSessionKeepAlive(signerUrl, isAuthenticated && isCloistrDomain());
+  // Not after an unconfirmed sign-out: that session is meant to end.
+  useSessionKeepAlive(signerUrl, isAuthenticated && isCloistrDomain() && !isSignedOut());
 
   // All multi-identity / cookie / cross-tab logic lives here.
   const {
@@ -441,7 +443,7 @@ function SessionSyncInner({
   const [restoreSettled, setRestoreSettled] = useState(false);
   const signerHint = useSignerSessionHint(
     signerUrl,
-    autoConnect !== false && isCloistrDomain() && !hasSharedSession(),
+    autoConnect !== false && isCloistrDomain() && !hasSharedSession() && !isSignedOut(),
   );
 
   const retrySignerConnect = useCallback(async (): Promise<boolean> => {

@@ -22,7 +22,7 @@ const MIN = 60_000;
 const m = vi.hoisted(() => ({
   clearShared: vi.fn(),
   saveShared: vi.fn(),
-  nostr: { signer: null as unknown, authState: { method: 'nip46' }, connectNip07: () => Promise.resolve() },
+  nostr: { signer: null as unknown, authState: { method: 'nip46' }, connectNip07: () => Promise.resolve(), disconnect: () => Promise.resolve() },
   keys: {
     resolveSigner: () => Promise.reject(new Error('unused')),
     bootstrapKeys: () => Promise.resolve(false),
@@ -52,6 +52,9 @@ vi.mock('../lib/session.js', () => ({
   isCloistrDomain: () => false,
   renewSession: () => {},
   hasSharedSession: () => false,
+  isSignedOut: () => false,
+  markSignedOut: () => {},
+  clearSignedOut: () => {},
 }));
 vi.mock('nostr-tools/pure', () => ({ verifyEvent: () => true }));
 

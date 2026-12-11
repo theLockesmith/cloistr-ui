@@ -5,6 +5,7 @@ import { useSharedSessionMaybe } from './SharedAuthProvider.js';
 import { anchorBelow, type OverlayAnchor } from '../lib/overlayAnchor.js';
 import { useNip05, getDefaultIdentityDomain } from '../lib/nip05.js';
 import { getSignerUrl } from '../lib/runtimeConfig.js';
+import { endSignerSession, runLocalSignOut } from '../lib/signOut.js';
 
 // Lazy load SettingsModal for zero overhead until user clicks
 const SettingsModal = lazy(() => import('./SettingsModal.js'));
@@ -78,6 +79,8 @@ export function UserMenu({
   const pin = sharedSession?.pin ?? null;
   const [isOpen, setIsOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const signingOutRef = useRef(false);
   const [anchor, setAnchor] = useState<OverlayAnchor | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -148,18 +151,30 @@ export function UserMenu({
   const activeNip05 = useNip05(effectivePubkey, activeKeyName, signerUrl, identityDomain);
 
   // Per-session sign-out: ends this browser's shared session at the signer,
-  // then falls through to the local disconnect/onLogout.
+  // then signs out of the app whatever the signer said. endSignerSession waits
+  // a few seconds at most, and tells the user if the signer did not confirm.
   const handleSignOut = async () => {
+    if (signingOutRef.current) return;
+    signingOutRef.current = true;
+    setSigningOut(true);
     setIsOpen(false);
+
+    let done = false;
+    const signOutHere = () => {
+      if (done) return;
+      done = true;
+      runLocalSignOut(onLogout ?? disconnect);
+    };
+    // A page closed during the wait must not stay signed in.
+    window.addEventListener('pagehide', signOutHere);
     try {
-      await fetch(`${signerUrl}/api/v1/users/session/logout`, {
-        method: 'POST',
-        credentials: 'include',
-      });
-    } catch {
-      // Best-effort — don't block local disconnect on network failure
+      await endSignerSession(signerUrl);
+      signOutHere();
+    } finally {
+      window.removeEventListener('pagehide', signOutHere);
+      signingOutRef.current = false;
+      setSigningOut(false);
     }
-    (onLogout ?? disconnect)();
   };
 
   const handleSwitchKey = (targetPubkey: string) => {
@@ -284,6 +299,8 @@ export function UserMenu({
           if (!isOpen) computeAnchor();
           setIsOpen(!isOpen);
         }}
+        disabled={signingOut}
+        aria-busy={signingOut}
         aria-expanded={isOpen}
         aria-haspopup="menu"
         /* The collapsed control is the avatar ALONE -- operator: "we shouldn't
