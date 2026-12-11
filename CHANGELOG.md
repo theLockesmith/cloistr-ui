@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.52.1
+
+- Fix: a backend outage no longer signs people out. `BackendAuthProvider` cleared the token and the shared Cloistr session on any failed refresh, so a short outage of one app signed people out of every app. The page-load token check and `apiCall` did the same.
+  - Only 401 and 403 sign out. On anything else (5xx, 429, no connection, a body that is not a token) the token and session are kept and retried after 5 seconds, doubling to 5 minutes, with jitter.
+  - A token that expires meanwhile stops counting as signed in (`isAuthenticated()` is false, no auth headers), but the session is kept. If the server then refuses the expired token, only that token is dropped, and the app signs in again through the signer when one is connected. A browser extension is never asked without the user.
+  - Opening an app with no token, or an expired one, no longer clears the shared session.
+  - One timer covers refreshes and retries, and it stops on sign-out and unmount. Answers that arrive after a sign-out, or for a token another tab has replaced, are ignored. Simultaneous refreshes share one request.
+  - `apiCall` retries with the renewed token. It used to resend the old one.
+  - A token loaded within `refreshBeforeExpiryMinutes` of its expiry is now refreshed. It used to run out.
+
 ## 0.52.0
 
 - Fix: shared header and footer links follow the site they are on. On staging and self-hosted sites, the logo, every app-switcher tile, and the footer's Privacy and Terms went to production. Production URLs are unchanged.
