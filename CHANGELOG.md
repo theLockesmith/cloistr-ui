@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.3
+
+- Fix: two tabs of a `BackendAuthProvider` app no longer refresh their token at the same moment. One refreshes and the others use its result (`navigator.locks`; browsers without it behave as before). A refresh gives up after 30 seconds and is retried.
+- Fix: `apiCall` no longer signs the user out on a lasting 403. The call fails with the server's own message. A 401, or a 403 with `action: "login_required"`, still signs out.
+
 ## 0.52.2
 
 - Fix: signing out no longer depends on the signer. The user menu waited for the signer's answer with no limit, so a signer that hung left the user signed in.

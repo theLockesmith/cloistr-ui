@@ -27,3 +27,33 @@ export function retryDelay(failures: number): number {
   const full = Math.min(FIRST_RETRY_MS * 2 ** (failures - 1), MAX_RETRY_MS);
   return full * (0.5 + Math.random() / 2);
 }
+
+/** A refresh that takes longer counts as failed, so it cannot hold the lock for good. */
+export const REFRESH_TIMEOUT_MS = 30_000;
+
+/**
+ * Run `fn` while no other tab of this app is refreshing. Backends rotate the
+ * token, so of two tabs refreshing at once one is refused. Browsers without
+ * navigator.locks run it at once, as before.
+ */
+export function withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  return locks ? (locks.request('cloistr-token-refresh', fn) as Promise<T>) : fn();
+}
+
+/** fetch that rejects after REFRESH_TIMEOUT_MS. */
+export async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('Refresh timed out'));
+    }, REFRESH_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([fetch(url, { ...init, signal: controller.signal }), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
