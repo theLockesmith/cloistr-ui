@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.53.1
+
+- Fix: two tabs of a `BackendAuthProvider` app no longer refresh their token at the same moment. One refreshes and the others use its result (`navigator.locks`; browsers without it behave as before). A refresh gives up after 30 seconds and is retried.
+- Fix: `apiCall` no longer signs the user out on a lasting 403. The call fails with the server's own message. A 401, or a 403 with `action: "login_required"`, still signs out.
+
 ## 0.53.0
 
 - Feature: the notification bell can open the notifications page. `NotificationState` gains two optional fields:
