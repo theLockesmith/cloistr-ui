@@ -1,8 +1,15 @@
 import type { CSSProperties, MouseEvent } from 'react';
 import { useNotifications } from './NotificationProvider.js';
 
+// A 44x44 px hit area (the minimum tap target), as the header's other
+// controls have; the 20px icon is unchanged, so the header looks the same.
+export const BELL_HIT_AREA_PX = 44;
+
 const bellStyle: CSSProperties = {
   position: 'relative',
+  boxSizing: 'border-box',
+  minWidth: `${BELL_HIT_AREA_PX}px`,
+  minHeight: `${BELL_HIT_AREA_PX}px`,
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
@@ -60,8 +67,8 @@ export function NotificationBell() {
           aria-hidden="true"
           style={{
             position: 'absolute',
-            top: '2px',
-            right: '0',
+            top: '8px',
+            right: '6px',
             minWidth: '16px',
             height: '16px',
             borderRadius: '8px',

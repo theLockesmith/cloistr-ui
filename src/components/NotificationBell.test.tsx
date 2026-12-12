@@ -7,13 +7,14 @@ import { act } from 'react';
 import { NotificationBell } from './NotificationBell.js';
 import { NotificationProvider, type NotificationState } from './NotificationProvider.js';
 
-// What the bell rendered before href/onOpen existed (0.52.2), for unreadCount 0 and 3.
+// The plain bell's markup, for unreadCount 0 and 3: as in 0.52.2, plus the 44px
+// hit area (0.54.0), which also moved the badge to keep it on the icon's corner.
 const BELL_STYLE =
-  'position:relative;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:none;cursor:pointer;padding:0.35rem;color:var(--cloistr-text-muted, #888);line-height:1';
+  'position:relative;box-sizing:border-box;min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:none;cursor:pointer;padding:0.35rem;color:var(--cloistr-text-muted, #888);line-height:1';
 const ICON =
   '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2a5 5 0 0 0-5 5c0 4-2 5-2 5h14s-2-1-2-5a5 5 0 0 0-5-5"></path><path d="M8.5 17a1.5 1.5 0 0 0 3 0"></path></svg>';
 const BADGE_STYLE =
-  'position:absolute;top:2px;right:0;min-width:16px;height:16px;border-radius:8px;background:var(--cloistr-accent, #a78bfa);color:#fff;font-size:10px;font-weight:600;display:flex;align-items:center;justify-content:center;padding:0 4px;line-height:1';
+  'position:absolute;top:8px;right:6px;min-width:16px;height:16px;border-radius:8px;background:var(--cloistr-accent, #a78bfa);color:#fff;font-size:10px;font-weight:600;display:flex;align-items:center;justify-content:center;padding:0 4px;line-height:1';
 const BEFORE_0 = `<button type="button" class="cloistr-notification-bell" aria-label="No unread notifications" style="${BELL_STYLE}">${ICON}</button>`;
 const BEFORE_3 = `<button type="button" class="cloistr-notification-bell" aria-label="3 unread notifications" style="${BELL_STYLE}">${ICON}<span class="cloistr-notification-badge" aria-hidden="true" style="${BADGE_STYLE}">3</span></button>`;
 
@@ -59,9 +60,25 @@ describe('NotificationBell', () => {
     expect(markup({ unreadCount: 3 })).toContain('3 unread notifications');
   });
 
-  it('with neither href nor onOpen, renders exactly as before', () => {
+  it('with neither href nor onOpen, renders the plain button', () => {
     expect(markup({ unreadCount: 0 })).toBe(BEFORE_0);
     expect(markup({ unreadCount: 3 })).toBe(BEFORE_3);
+  });
+
+  it.each([
+    ['plain button', {}],
+    ['link', { href: '/notifications' }],
+    ['button with onOpen', { onOpen: () => {} }],
+  ])('as a %s, has a hit area of at least 44x44 px', (_kind, extra) => {
+    const el = mount({ unreadCount: 2, ...extra });
+    const style = getComputedStyle(el);
+    // border-box: padding counts inside the minimum, so the box is never smaller.
+    expect(style.boxSizing).toBe('border-box');
+    expect(parseFloat(style.minWidth)).toBeGreaterThanOrEqual(44);
+    expect(parseFloat(style.minHeight)).toBeGreaterThanOrEqual(44);
+    expect(style.display).toBe('inline-flex');
+    // The icon itself stays 20px.
+    expect(el.querySelector('svg')?.getAttribute('width')).toBe('20');
   });
 
   it('with href, renders a link to it with the same label, icon and badge', () => {
