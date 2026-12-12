@@ -59,7 +59,14 @@ import {
 import type { SharedSession } from '../lib/session.js';
 import { useKeySwitcherBootstrap } from '../lib/keySwitcher.js';
 import { endSignerSession, signedInWithoutSignerSession, signerAlreadyAsked } from '../lib/signOut.js';
-import { isExpired, msUntil, refusesSession, retryDelay } from '../lib/tokenRefresh.js';
+import {
+  fetchWithTimeout,
+  isExpired,
+  msUntil,
+  refusesSession,
+  retryDelay,
+  withRefreshLock,
+} from '../lib/tokenRefresh.js';
 import { SharedSessionContext, decideRestoreView } from './SharedAuthProvider.js';
 import { useSignerSessionHint } from '../lib/useSignerSessionHint.js';
 import { planPageLoadRestore } from './authRestorePolicy.js';
@@ -381,10 +388,13 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
     if (renewInFlightRef.current?.token === currentToken) return renewInFlightRef.current.outcome;
 
     const renew = async (): Promise<RenewOutcome> => {
+      // Another tab refreshed, or signed out, while this one waited its turn.
+      if (localStorage.getItem('access_token') !== currentToken) return followStorage();
+
       let refused = false;
       let data: { access_token: string; expires_at: string } | null = null;
       try {
-        const response = await fetch(`${config.apiBase}${config.refreshEndpoint}`, {
+        const response = await fetchWithTimeout(`${config.apiBase}${config.refreshEndpoint}`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -433,7 +443,7 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
       return 'renewed';
     };
 
-    const outcome = renew().finally(() => {
+    const outcome = withRefreshLock(renew).finally(() => {
       if (renewInFlightRef.current?.outcome === outcome) renewInFlightRef.current = null;
     });
     renewInFlightRef.current = { token: currentToken, outcome };
@@ -488,6 +498,11 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
 
   validateRef.current = validateToken;
   resumeRef.current = () => {
+    // Another tab has already refreshed: use its token instead of rotating again.
+    if (tokenRef.current && localStorage.getItem('access_token') !== tokenRef.current) {
+      void followStorage();
+      return;
+    }
     const expired = isExpired(localStorage.getItem('token_expiry'));
     if (expired) expireToken();
     // No user yet: the page loaded during an outage and is still validating.
@@ -668,8 +683,11 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
         headers,
       });
 
-      // Handle 401/403 - try refresh and retry
+      // Handle 401/403 - try refresh and retry. A 403 may be an expired token
+      // or a missing permission, and only the retry can tell. A lasting 403 is
+      // about the request, so it fails the call and not the session.
       if (refusesSession(response.status)) {
+        const forbidden = response.status === 403 ? response.clone() : null;
         const errorData = await response.json().catch(() => ({}));
         const storedToken = localStorage.getItem('access_token');
         const refusedToken = headers.Authorization?.replace(/^Bearer /, '');
@@ -688,21 +706,25 @@ function BackendAuthInner({ children, config, resolveSignerRef }: InnerProviderP
         if (outcome === 'ended') {
           throw new Error('Session expired. Please log in again.');
         }
-        if (outcome === 'unavailable') {
+        if (outcome === 'unavailable' && !forbidden) {
           throw new Error('Your session could not be renewed right now. Please try again.');
         }
 
-        // Retry with the new token. Read from storage: this closure still has
-        // the old one.
-        const newToken = localStorage.getItem('access_token');
-        response = await fetch(`${config.apiBase}${url}`, {
-          ...options,
-          headers: { ...headers, Authorization: `Bearer ${newToken}` },
-        });
+        if (outcome === 'unavailable') {
+          response = forbidden!;
+        } else {
+          // Retry with the new token. Read from storage: this closure still has
+          // the old one.
+          const newToken = localStorage.getItem('access_token');
+          response = await fetch(`${config.apiBase}${url}`, {
+            ...options,
+            headers: { ...headers, Authorization: `Bearer ${newToken}` },
+          });
 
-        if (refusesSession(response.status)) {
-          if (newToken && localStorage.getItem('access_token') === newToken) clearAuth();
-          throw new Error('Session expired. Please log in again.');
+          if (response.status === 401) {
+            if (newToken && localStorage.getItem('access_token') === newToken) clearAuth();
+            throw new Error('Session expired. Please log in again.');
+          }
         }
       }
 
