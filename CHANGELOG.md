@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.53.0
+
+- Feature: the notification bell can open the notifications page. `NotificationState` gains two optional fields:
+  - `href`: the bell becomes a link to it.
+  - `onOpen`: called when the bell is clicked, so a single-page app can show its notifications without a reload. With `href` as well, a plain click calls `onOpen` instead of following the link; a click meant for a new tab or window still opens the link there.
+  - With neither, the bell renders exactly as before.
+
 ## 0.52.2
 
 - Fix: signing out no longer depends on the signer. The user menu waited for the signer's answer with no limit, so a signer that hung left the user signed in.

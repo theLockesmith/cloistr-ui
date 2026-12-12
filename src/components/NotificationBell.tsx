@@ -1,33 +1,45 @@
+import type { CSSProperties, MouseEvent } from 'react';
 import { useNotifications } from './NotificationProvider.js';
 
+const bellStyle: CSSProperties = {
+  position: 'relative',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  background: 'transparent',
+  border: 'none',
+  cursor: 'pointer',
+  padding: '0.35rem',
+  color: 'var(--cloistr-text-muted, #888)',
+  lineHeight: 1,
+};
+
+/** A click the browser would open somewhere else (new tab, window, download). */
+function opensElsewhere(event: MouseEvent): boolean {
+  return event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+}
+
+/**
+ * The header's notification bell.
+ *
+ * - `href` set: the bell is a link to it.
+ * - `onOpen` set: a click calls it. With `href` as well, a plain click calls
+ *   `onOpen` instead of following the link (single-page navigation), while a
+ *   click meant for a new tab or window still opens the link there.
+ * - Neither set: a plain button, as before.
+ */
 export function NotificationBell() {
   const state = useNotifications();
   if (!state) return null;
 
-  const { unreadCount } = state;
+  const { unreadCount, href, onOpen } = state;
+  const label =
+    unreadCount > 0
+      ? `${unreadCount} unread notification${unreadCount === 1 ? '' : 's'}`
+      : 'No unread notifications';
 
-  return (
-    <button
-      type="button"
-      className="cloistr-notification-bell"
-      aria-label={
-        unreadCount > 0
-          ? `${unreadCount} unread notification${unreadCount === 1 ? '' : 's'}`
-          : 'No unread notifications'
-      }
-      style={{
-        position: 'relative',
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'transparent',
-        border: 'none',
-        cursor: 'pointer',
-        padding: '0.35rem',
-        color: 'var(--cloistr-text-muted, #888)',
-        lineHeight: 1,
-      }}
-    >
+  const content = (
+    <>
       <svg
         width="20"
         height="20"
@@ -67,6 +79,40 @@ export function NotificationBell() {
           {unreadCount > 99 ? '99+' : unreadCount}
         </span>
       )}
+    </>
+  );
+
+  if (href) {
+    return (
+      <a
+        href={href}
+        className="cloistr-notification-bell"
+        aria-label={label}
+        style={{ ...bellStyle, textDecoration: 'none' }}
+        onClick={
+          onOpen
+            ? (event) => {
+                if (opensElsewhere(event)) return;
+                event.preventDefault();
+                onOpen();
+              }
+            : undefined
+        }
+      >
+        {content}
+      </a>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className="cloistr-notification-bell"
+      aria-label={label}
+      style={bellStyle}
+      onClick={onOpen ? () => onOpen() : undefined}
+    >
+      {content}
     </button>
   );
 }
